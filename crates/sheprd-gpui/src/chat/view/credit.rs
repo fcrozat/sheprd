@@ -17,6 +17,47 @@ use sheprd_traces::credit::{
     estimate::Estimate,
 };
 
+// Local inference has no subscription plan to report. Keep any token history,
+// but do not describe it as an unsupported hosted provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProviderKind {
+    LocalInference,
+    Other,
+}
+
+impl ProviderKind {
+    /// Parses an ACP `provider/model` id at the UI boundary.
+    fn parse(model: &str) -> Self {
+        let provider = model
+            .split_once('/')
+            .map_or(model, |(provider, _)| provider)
+            .trim()
+            .to_ascii_lowercase();
+        if provider.starts_with("llama")
+            || matches!(provider.as_str(), "lmstudio" | "ollama" | "sglang" | "vllm")
+        {
+            Self::LocalInference
+        } else {
+            Self::Other
+        }
+    }
+}
+
+fn local_inference(credit: &ChatCredit) -> bool {
+    credit.basis == Basis::Unsupported
+        && matches!(
+            ProviderKind::parse(&credit.family),
+            ProviderKind::LocalInference
+        )
+}
+
+fn has_day_usage(credit: &ChatCredit) -> bool {
+    credit
+        .day
+        .as_ref()
+        .is_some_and(|day| day.hours.iter().any(|hour| hour.used > 0.))
+}
+
 /// The chat as `sheprd_traces::credit::chat` takes it.
 pub(in crate::chat) fn inputs(transcript: &Transcript) -> chat::Chat {
     let setting = |category| {
@@ -118,7 +159,8 @@ fn format_pace(pace: &Pace) -> (String, PaceTone, String) {
 pub(in crate::chat) fn line(credit: &ChatCredit) -> Line {
     let mut parts = Vec::new();
     let mut hint = Vec::new();
-    if credit.basis == Basis::Unsupported {
+    let local = local_inference(credit);
+    if credit.basis == Basis::Unsupported && !local {
         parts.push(fl!("chat-credit-unsupported"));
     }
     if let Some(prompt) = &credit.prompt {
@@ -153,17 +195,19 @@ pub(in crate::chat) fn line(credit: &ChatCredit) -> Line {
         hint.push(pace_hint);
         (text, tone)
     });
-    if parts.is_empty() && pace.is_none() {
+    if parts.is_empty() && pace.is_none() && !local {
         parts.push(fl!("chat-credit-plan-collecting"));
     }
-    hint.push(match credit.basis {
-        Basis::Measured => fl!("chat-credit-hint-measured", spans = credit.spans),
-        Basis::Partly => fl!("chat-credit-hint-partly", spans = credit.spans),
-        Basis::Estimated => fl!("chat-credit-hint-estimated"),
-        Basis::Plan => fl!("chat-credit-hint-plan"),
-        Basis::Tokens => fl!("chat-credit-hint-tokens"),
-        Basis::Unsupported => fl!("chat-credit-hint-unsupported"),
-    });
+    if !local {
+        hint.push(match credit.basis {
+            Basis::Measured => fl!("chat-credit-hint-measured", spans = credit.spans),
+            Basis::Partly => fl!("chat-credit-hint-partly", spans = credit.spans),
+            Basis::Estimated => fl!("chat-credit-hint-estimated"),
+            Basis::Plan => fl!("chat-credit-hint-plan"),
+            Basis::Tokens => fl!("chat-credit-hint-tokens"),
+            Basis::Unsupported => fl!("chat-credit-hint-unsupported"),
+        });
+    }
     Line { parts, pace, hint }
 }
 
@@ -180,7 +224,11 @@ impl SheprdWindow {
     pub(super) fn render_chat_credit(&self, chat: &ChatPane, cx: &App) -> Option<Stateful<Div>> {
         let estimate = crate::usage::credit::estimate(cx)?;
         let credit = credit(chat.session.transcript(), &estimate, "")?;
+        let local = local_inference(&credit);
         let line = line(&credit);
+        if local && line.parts.is_empty() && line.pace.is_none() && !has_day_usage(&credit) {
+            return None;
+        }
         let text = SharedString::from(line.hint.join("\n"));
         let (foreground, surface) = (self.theme.foreground, self.theme.surface);
         let subtext = self.theme.subtext();

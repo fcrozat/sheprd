@@ -42,6 +42,7 @@ mod core_convert;
 mod core_panes;
 mod core_undo;
 mod credit_day;
+mod credit_local_inference;
 mod delta_sync;
 #[cfg(feature = "diagram")]
 mod diagrams;

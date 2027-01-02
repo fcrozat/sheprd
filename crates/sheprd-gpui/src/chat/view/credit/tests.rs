@@ -12,6 +12,8 @@ use sheprd_traces::{
     usage::{Speed, Tokens},
 };
 
+mod local_inference;
+
 const HOUR: i64 = 60 * 60 * 1000;
 
 fn select(
